@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>Déverrouillage</title><link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:light-dark(#faf9f5,#1f1e1d);color:light-dark(#1f1e1d,#f3f1ea);font:17px/1.5 system-ui,sans-serif}
+main{max-width:360px;padding:24px;display:grid;gap:14px;text-align:center}
+h1{font-size:24px;margin:0;line-height:1.2}p{margin:0}#code{font-size:40px;font-weight:600;letter-spacing:.12em;font-variant-numeric:tabular-nums}
+button{font:inherit;font-weight:600;border:0;border-radius:12px;background:#b95835;color:#fff;padding:15px 18px;min-height:54px}button:disabled{opacity:.5}
+[hidden]{display:none!important}.err{color:light-dark(#a8321c,#f59c88)}.mut{color:light-dark(#6a6862,#b3b0a5);font-size:15px}
+</style></head><body><main>
+<h1 id="titre">Déverrouillage</h1><p id="texte">Ouvre « Mes comptes » : ce lien s’utilise depuis son bouton ou son code.</p>
+<div id="code" hidden></div><button id="go" hidden></button><p id="etat" role="status"></p>
+</main>
+<script>
+/* Écran d'empreinte de « Mes comptes ». Il ne contient et ne garde aucune donnée : il fait lire l'empreinte,
+   chiffre le résultat pour la page qui l'a demandé, et le dépose dans la boîte de passage du script Drive. */
+const $ = s => document.getElementById(s), E = new TextEncoder();
+const b64u = u => btoa(String.fromCharCode(...new Uint8Array(u))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const deb = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const aad = t => E.encode('mes-comptes/1/' + t);
+const m = /^#1\.([ao])\.([\w-]{20,200})\.([0-9a-f]{32})\.([\w-]{87})$/.exec(location.hash);
+history.replaceState(null, '', location.pathname);
+const dit = (t, err) => { $('etat').textContent = t; $('etat').className = err ? 'err' : 'mut'; };
+
+async function secret(cred) { // valeur secrète que seule cette empreinte peut produire (extension PRF)
+  const r = cred.getClientExtensionResults().prf;
+  return r && r.results && r.results.first ? new Uint8Array(r.results.first) : null;
+}
+const prf = async () => ({ prf: { eval: { first: await crypto.subtle.digest('SHA-256', aad('empreinte')) } } });
+const lis = async ids => navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, userVerification: 'required', timeout: 90000, allowCredentials: ids || [], extensions: await prf() } });
+async function cree() {
+  const c = await navigator.credentials.create({ publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { id: location.hostname, name: 'Mes comptes' },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Mes comptes', displayName: 'Mes comptes' },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { residentKey: 'required', userVerification: 'required' }, timeout: 90000, extensions: await prf() } });
+  // certains gestionnaires ne donnent la valeur qu'à la première lecture
+  return await secret(c) ? c : lis([{ type: 'public-key', id: c.rawId }]);
+}
+async function depose(mode, dep, id, pub, cred) {
+  const s = await secret(cred);
+  if (!s) throw Error('L’empreinte n’a pas rendu de clé. Ouvre ce lien dans Chrome à jour, et range la clé dans le Gestionnaire de mots de passe de Google.');
+  const S = crypto.subtle, kp = await S.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const z = await S.deriveBits({ name: 'ECDH', public: await S.importKey('raw', deb(pub), { name: 'ECDH', namedCurve: 'P-256' }, false, []) }, kp.privateKey, 256);
+  const k = await S.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: E.encode(id), info: aad('passage') }, await S.importKey('raw', z, 'HKDF', false, ['deriveKey']), { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12)), d = await S.encrypt({ name: 'AES-GCM', iv, additionalData: aad(mode) }, k, E.encode(JSON.stringify({ c: b64u(cred.rawId), s: b64u(s) })));
+  const msg = JSON.stringify({ p: b64u(await S.exportKey('raw', kp.publicKey)), iv: b64u(iv), d: b64u(d) });
+  let r;
+  try {
+    r = await (await fetch('https://script.google.com/macros/s/' + dep + '/exec', { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, credentials: 'omit', body: JSON.stringify({ f: 'deposer', a: [id, msg] }) })).json();
+  } catch (e) { throw Error('Google n’a pas répondu. Vérifie la connexion du téléphone, puis réessaie.'); }
+  if (r.e) throw Error(r.e);
+}
+if (m) (async () => {
+  const [, mode, dep, id, pub] = m, ajout = mode === 'a', go = $('go');
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', deb(pub)));
+  $('titre').textContent = ajout ? 'Ajouter ce téléphone' : 'Ouvrir Mes comptes';
+  $('texte').textContent = 'Continue seulement si « Mes comptes » affiche ce même code :';
+  $('code').textContent = String((h[0] << 8 | h[1]) % 10000).padStart(4, '0'); $('code').hidden = false;
+  go.textContent = ajout ? 'Enregistrer mon empreinte' : 'Lire mon empreinte'; go.hidden = false;
+  let connu = null; try { connu = localStorage.getItem('relais'); } catch (e) {}
+  if (!ajout && connu && connu !== dep) { go.hidden = true; return dit('Ce code ne vient pas de ta page « Mes comptes ». Ne continue pas.', true); }
+  if (!window.PublicKeyCredential) { go.hidden = true; return dit('Ce navigateur ne sait pas lire l’empreinte. Ouvre ce lien dans Chrome.', true); }
+  go.onclick = async () => {
+    go.disabled = true; dit('');
+    try {
+      const c = await (ajout ? cree() : lis());
+      dit('Envoi…'); await depose(mode, dep, id, pub, c);
+      if (ajout) try { localStorage.setItem('relais', dep); } catch (e) {}
+      go.hidden = true; $('code').hidden = true; $('titre').textContent = 'C’est fait'; $('texte').textContent = 'Reviens à « Mes comptes ». Tu peux fermer cet onglet.'; dit('');
+      setTimeout(() => window.close(), 600);
+    } catch (e) {
+      go.disabled = false;
+      dit(e.name === 'NotAllowedError' ? 'Lecture annulée ou expirée. Réessaie.' : e.message, true);
+    }
+  };
+})();
+</script></body></html>
